@@ -1,0 +1,10 @@
+# Local worker configuration (models, quotas, local endpoints)
+workers.local.yaml
+
+# Temporary files and editor metadata
+.DS_Store
+*.swp
+*~
+.idea/
+.vscode/
+*.log
