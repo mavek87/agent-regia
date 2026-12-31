@@ -26,7 +26,7 @@ Before assigning any task, read the available worker registry:
 Each worker entry defines `command_template`, `timeout_sec`, and `permission_mode` so dispatch is deterministic and never hangs on interactive prompts:
 - `sandbox_auto` *(default for normal logic/test/refactor tasks)*: auto-approve inside an OS sandbox (e.g. `bwrap` / Seatbelt / native CLI sandbox) or container with write access limited to the worktree + `/tmp/agent-regia/...`, `.git` read-only, and network disabled.
 - `allowlist` / `supervised` *(exception for OS/GUI/hardware/dependency-install tasks)*: run without container isolation, usually with `max_parallel: 1`.
-- `read_only_local` / `read_only_web` *(for `domains/research/`)*: strictly read-only on `<target-repo>`; `read_only_web` enables network for official docs/issues/benchmarks while excluding secrets and blocking execution of downloaded code.
+- `read_only_local` / `read_only_web` *(for `domains/research/`)*: `read_only_local` inspects `<target-repo>` read-only with network off; `read_only_web` runs in an empty temp `cwd` with network enabled for official docs/issues/benchmarks while excluding secrets and blocking execution of downloaded code.
 
 Do not hardcode model names, endpoints, or quotas in prompts or issues. Always reference the `tier` and constraints defined in `workers.local.yaml`.
 

@@ -29,6 +29,27 @@ agent-regia/
             └── agent-regia-research-worker/SKILL.md
 ```
 
+## How It Works
+
+1. You talk **only** to the Orchestrator (strong tier).
+2. It clarifies ambiguities in batched rounds (and runs a short read-only cycle in `domains/research/` if blocking facts are missing).
+3. It presents a proportional `Plan & Approve` summary with priority, tier, and verification lane rationales.
+4. Only after your approval does it open GitHub Issues, dispatch isolated workers (`git worktree` + sandbox for code, read-only for research), verify report + `git status --short` + `git diff` + checks, commit/merge back into `<base-branch>`, and clean up the worktrees.
+
+## Prerequisites & Quick Examples
+
+- **Prerequisites:** `git`, `gh` authenticated (for `domains/software/`), `realpath`, and your runner CLIs/wrappers configured in `workers.local.yaml`.
+- **Software session:** open your agent in `<target-repo>` and ask: *"Use `agent-regia-software-orchestrator` to plan and implement <feature/bug>."*
+- **Research session:** open your agent in `<target-repo>` (or your Obsidian vault / standalone folder) and ask: *"Use `agent-regia-research-orchestrator` to investigate <decision/question>."*
+
+## Target Repo `AGENTS.md` Checklist
+
+When hooking up a new project, keep a lean `<target-repo>/AGENTS.md` containing:
+- Exact `build`, `typecheck`, `lint`, `test`, and coverage-threshold commands.
+- Language/framework-specific conventions that differ from defaults (or lint/formatter config pointers).
+- Short 1-2 line durable project quirks or constraints learned over time.
+- Optional 1-line links to deeper docs in `docs/research/` or `docs/adr/` so they are not buried.
+
 ## Setup and Usage with a Target Project
 
 1. Copy `workers.example.yaml` to `workers.local.yaml` (gitignored) and fill in your real models, `command_template`, `timeout_sec`, `permission_mode`, costs, and limits.

@@ -17,7 +17,7 @@
 #                       | allowlist (OS/GUI/hardware/deps tasks, usually max_parallel: 1)
 #                       | supervised (human approval required)
 #                       | read_only_local (research: read-only repo, network off)
-#                       | read_only_web (research: read-only repo, network on, no secrets/exec)
+#                       | read_only_web (research: empty temp cwd, network on, no secrets/exec)
 
 workers:
   - id: local-small
