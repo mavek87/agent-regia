@@ -10,8 +10,8 @@ Research workers flip the software permission model (no code writes, optional we
 ## Research Loop (Anti-Loop Guarded)
 1. **Frame:** state the concrete decision to unblock (never a vague "study X"), known facts, up to 3-5 blocking unknowns, and an explicit stop condition (**max 1-2 rounds**).
 2. **Dispatch:**
-   - **Default (simple lookup / small spike):** launch **1** focused read-only worker (`research-local` or `research-web` from `workers.local.yaml`).
-   - **Major architectural decision only:** fan out up to **3** parallel orthogonal workers (e.g. `research-local` for codebase constraints, `research-web` for primary docs/benchmarks, and a dedicated **devil's advocate** `research-web` looking strictly for failure modes, open issues, and reasons each option breaks).
+   - **Default (simple lookup / small spike):** launch **1** focused read-only worker from `workers.local.yaml` (`read_only_local`, or a worker with `supports_web: true` in `read_only_web`).
+   - **Major architectural decision only:** fan out up to **3** parallel orthogonal workers (e.g. one in `read_only_local` for codebase constraints, one in `read_only_web` for primary docs/benchmarks, and a dedicated **devil's advocate** in `read_only_web` looking strictly for failure modes, open issues, and reasons each option breaks).
    - Run `mkdir -p /tmp/agent-regia/<project>/prompts /tmp/agent-regia/<project>/research/sandbox` before invoking `command_template`.
    - Pass each worker its exact question, constraints, `{cwd}` (`<target-repo>` for `read_only_local`; empty `sandbox/` dir for `read_only_web`), and output path `/tmp/agent-regia/<project>/research/<slug>.md`.
 3. **Filter & Synthesize:**
@@ -22,7 +22,7 @@ Research workers flip the software permission model (no code writes, optional we
    - **Facts are sufficient (or cap reached):** stop researching. Return 2-3 clear options, trade-offs, remaining unknowns, and a concrete recommendation to the user - then hand off approved decisions to `Plan & Approve` (e.g. in `domains/software/`).
 
 ## Research Routing by Tier
-Use the workers defined in `../../workers.local.yaml`:
+Pick from the same model entries in `../../workers.local.yaml` and launch them in read-only mode (`read_only_local`, or `read_only_web` only if `supports_web: true`):
 - `free_local`: quick local file/pattern lookup (`read_only_local`) when context is small.
 - `cheap`: focused codebase spike or single-topic doc lookup.
 - `medium`: web doc/benchmark comparison or devil's advocate review (`read_only_web`).

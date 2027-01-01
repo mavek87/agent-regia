@@ -47,9 +47,10 @@ Remember: a `git worktree` isolates files and build/test artifacts, **not** the 
 2. Workers must never run state-changing Git commands.
 3. On completion:
    - Read the canonical YAML report (`/tmp/agent-regia/<project>/reports/issue-<N>.yaml` when requested).
-   - Inspect `git status --short` and `git diff` (confirming no unexpected untracked files, strict scope, and `git diff -- <read-only-files>` is empty) and verify required checks pass.
-   - Stage and commit the verified changes inside the worktree on `agent/issue-<N>` (e.g. `Fixes #N`) **before** merging.
-   - Merge `agent/issue-<N>` back into `<base-branch>` (open a PR instead only when desired for high-risk changes, human review gates, or team repos).
+   - Inspect `git status --short --untracked-files=all` and `git diff`, reading any new untracked files directly (confirming strict scope and that `git diff -- <read-only-files>` is empty), and verify required checks pass.
+   - Stage and commit the verified changes inside the worktree on `agent/issue-<N>` (`Fixes #N`, or `Refs #N` if manual verification is still pending) **before** merging.
+   - Merge `agent/issue-<N>` back into `<base-branch>` (open a PR instead only when desired for high-risk changes, human review gates, or team repos). If an unexpected merge conflict occurs, stop and ask the user instead of force-resolving.
+   - Re-run the `verify:` checks on `<base-branch>` after the merge before closing the Issue.
    - Remove the worktree and temp branch (`git worktree remove <worktree-path> && git branch -d agent/issue-<N>`). On failure, abandonment, or when the user asks to discard/restart cleanly, the **orchestrator** performs the rollback (`git worktree remove --force <worktree-path> && git branch -D agent/issue-<N>`).
 
 ## Goal Loops (Optional)

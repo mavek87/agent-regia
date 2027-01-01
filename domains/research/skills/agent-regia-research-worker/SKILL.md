@@ -13,7 +13,7 @@ Resolve all `agent-regia` paths relative to the `agent-regia` repository root: u
 1. Read:
    - `<agent-regia>/AGENTS.md`
    - `<agent-regia>/domains/research/AGENTS.md`
-   - `<target_repo>/AGENTS.md` (if present)
+   - `<target_repo>/AGENTS.md` (**`read_only_local` only**, if present; in `read_only_web`, never access `<target_repo>` and rely only on the constraints passed in the prompt by the orchestrator)
 2. Stay strictly read-only on `<target_repo>` and respect `permission_mode` (`read_only_local` or `read_only_web`). Never expose secrets or execute downloaded code.
 3. Gather verified facts with verifiable sources (URL or `file:line`) and dates/versions; actively search for counter-evidence and known failure modes.
 4. Write the 4-section Markdown brief (`Question`, `Verified Facts`, `Options & Trade-offs`, `Open Unknowns`) to `/tmp/agent-regia/<project>/research/<slug>.md` (and return a 1-2 line status summary), or return it directly when no file path is provided.

@@ -29,12 +29,29 @@ workers:
     timeout_sec: 300
     permission_mode: sandbox_auto
     max_parallel: 1
+    supports_web: false
     supports_goal_loop: false # optional: true if the runner supports autonomous /goal-style loops
     best_for:
       - small single-file refactors
       - pure helpers and deterministic unit tests
       - docstrings and well-specified targeted fixes
     limits: "Lower context and reasoning on complex bugs or system APIs."
+
+  - id: local-strong
+    name: "Local Model (Larger / Reasoning)"
+    tier: free_local
+    cost: "free (local)"
+    runner: "local-server (e.g. 127.0.0.1:8090)"
+    command_template: "<runner-cli> --non-interactive --prompt-file {prompt_file}"
+    timeout_sec: 600
+    permission_mode: sandbox_auto
+    max_parallel: 1 # shares the local GPU slot with local-small
+    supports_web: false
+    supports_goal_loop: false
+    best_for:
+      - coding, debugging, and refactoring harder than local-small
+      - longer local context tasks and stronger tool calling
+    limits: "Slower token rate than cloud models; never run concurrently with another local model on limited VRAM."
 
   - id: cloud-cheap
     name: "Cheap Cloud Model"
@@ -45,6 +62,7 @@ workers:
     timeout_sec: 300
     permission_mode: sandbox_auto
     max_parallel: 2
+    supports_web: true
     supports_goal_loop: false
     best_for:
       - CLI/process wrappers
@@ -61,6 +79,7 @@ workers:
     timeout_sec: 600
     permission_mode: sandbox_auto
     max_parallel: 3
+    supports_web: true
     supports_goal_loop: true
     best_for:
       - OS and system integrations
@@ -76,6 +95,7 @@ workers:
     timeout_sec: 900
     permission_mode: sandbox_auto
     max_parallel: 2
+    supports_web: true
     supports_goal_loop: true
     best_for:
       - architecture and new feature design
@@ -92,38 +112,9 @@ workers:
     timeout_sec: 600
     permission_mode: allowlist
     max_parallel: 1
+    supports_web: true
     supports_goal_loop: false # avoid burning rare quota on autonomous loops
     best_for:
       - small, high-precision tasks
       - targeted review or well-scoped hard bug
     limits: "Use as little as possible; never for long, repetitive, or broad exploration tasks."
-
-  - id: research-local
-    name: "Local Research Worker"
-    tier: cheap
-    cost: "low"
-    runner: "CLI / read-only runner (network off)"
-    command_template: "<runner-cli> --non-interactive --prompt-file {prompt_file}"
-    timeout_sec: 300
-    permission_mode: read_only_local
-    max_parallel: 2
-    supports_goal_loop: false
-    best_for:
-      - codebase spikes and dependency/usage lookups
-      - local constraints verification (file:line evidence)
-    limits: "Read-only, network disabled. Cannot access external docs or web issues."
-
-  - id: research-web
-    name: "Web Research Worker"
-    tier: medium
-    cost: "medium"
-    runner: "CLI / web-enabled read-only runner (empty cwd, no secrets)"
-    command_template: "<runner-cli> --non-interactive --prompt-file {prompt_file}"
-    timeout_sec: 300
-    permission_mode: read_only_web
-    max_parallel: 3
-    supports_goal_loop: false
-    best_for:
-      - official docs, release notes, and benchmark comparisons
-      - devil's advocate checks (known failure modes, open issues)
-    limits: "Run with empty temp cwd and stripped secrets env; cannot inspect <target-repo> directly."

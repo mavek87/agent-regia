@@ -33,7 +33,8 @@ Before assigning any issue, check its size:
 - **Exception (unknown territory):** if decomposition requires exploring unfamiliar code, comparing libraries, or checking external docs, run the read-only loop in [../research/ORCHESTRATOR.md](../research/ORCHESTRATOR.md) first, then split the sub-issues using its verified brief.
 
 ## 4. Closing Flow
-1. Wait for the worker's native completion notification or process exit code (or abort on `timeout_sec`; do not poll logs with `tail -f`).
-2. Read the canonical YAML report (`/tmp/agent-regia/<project>/reports/issue-<N>.yaml` when requested, otherwise final message), inspect `git status --short` and `git diff` (catching untracked files, verifying scope, and confirming `git diff -- <read-only-files>` is empty), review any `notes` about extra edge cases/helpers, and confirm all `verify:` checks pass.
-3. If changes affect visual UI, hardware, or live OS behavior, keep the Issue open until the user confirms.
-4. Once verified, stage and commit the worker's changes on `agent/issue-<N>` inside the worktree (`Fixes #N`), merge `agent/issue-<N>` back into `<base-branch>` (or open a PR when requested for high-risk/team workflows), remove the worktree and temp branch, ensure the Issue is closed (`gh issue close` if needed), and record any lasting architectural decision in `docs/adr/NNNN-title.md` with a 1-line link from `<target-repo>/AGENTS.md`.
+Follow the verification, commit, merge, post-merge check, and worktree cleanup sequence in [ORCHESTRATOR.md](ORCHESTRATOR.md#git-isolation--parallel-execution) (single source of truth).
+GitHub-specific rules:
+- Use `Fixes #N` in the commit message when auto-closing is safe; use `Refs #N` and keep the Issue open if visual UI, hardware, or live OS verification is still pending user confirmation.
+- Close the Issue (`gh issue close` if needed) only after post-merge verification and any required manual confirmation pass.
+- Record any lasting architectural decision in `docs/adr/NNNN-title.md` with a 1-line link from `<target-repo>/AGENTS.md`.
