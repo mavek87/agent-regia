@@ -2,15 +2,20 @@
 # Copy to workers.local.yaml (gitignored) and customize for your machine.
 #
 # Tiers: free_local | cheap | medium | strong | last_resort
-# Task modes (selected per task via bin/dispatch --mode):
-#   sandbox_write   -> writable cwd + /tmp, .git read-only, credentials masked
-#   host            -> unrestricted host access (OS/GUI/hardware/deps; requires user approval)
-#   read_only_local -> read-only target repo, credentials masked
-#   read_only_web   -> empty temp cwd, target repo & credentials masked (requires supports_web: true)
+# Per-task flags (passed to bin/run-worker):
+#   --mode write  -> (default) edit cwd + private /tmp report, .git read-only, no external web
+#   --mode read   -> read-only cwd + private /tmp report, no external web
+#   --web         -> web research in empty /tmp cwd with target repo/workspaces hidden
+#                    (requires --mode read and worker supports_web: true)
+#   --no-sandbox  -> disables worker sandbox for this single task (requires user approval)
 #
 # Worker fields:
-#   command_template   -> non-interactive CLI command (placeholders: {prompt_file}, {cwd}, {report_file})
-#   sandbox            -> bwrap (wrapped by bin/dispatch) | native (runner built-in --sandbox) | none
+#   command_template   -> non-interactive CLI command
+#                         (placeholders: {prompt_file}, {cwd}, {report_file}, {sandbox_flag}, {mode})
+#   sandbox            -> bwrap (OS-enforced mounts by bin/run-worker; recommended on Linux)
+#                         | native (runner CLI flags via {sandbox_flag} / mode_flags) | none
+#   mode_flags         -> optional per-mode flag map for sandbox: native
+#                         (keys: write, read, web, no_sandbox; defaults: "--sandbox", "" for no_sandbox)
 #   output_filter      -> raw (default) | pi_json (formats `pi --mode json` NDJSON stream)
 #   concurrency_group  -> optional shared mutex name (e.g. local_gpu) serialized via flock
 #   timeout_sec        -> hard timeout in seconds
@@ -73,7 +78,7 @@ workers:
     tier: medium
     cost: "medium"
     runner: "CLI / IDE agent"
-    command_template: '<runner-cli> --non-interactive --sandbox --prompt-file "{prompt_file}"'
+    command_template: '<runner-cli> --non-interactive {sandbox_flag} --prompt-file "{prompt_file}"'
     sandbox: native
     timeout_sec: 600
     max_parallel: 3
@@ -88,7 +93,7 @@ workers:
     tier: strong
     cost: "high"
     runner: "CLI / IDE agent"
-    command_template: '<runner-cli> --non-interactive --sandbox --prompt-file "{prompt_file}"'
+    command_template: '<runner-cli> --non-interactive {sandbox_flag} --prompt-file "{prompt_file}"'
     sandbox: native
     timeout_sec: 900
     max_parallel: 2
@@ -103,7 +108,7 @@ workers:
     tier: last_resort
     cost: "rare / low quota"
     runner: "CLI / IDE agent"
-    command_template: '<runner-cli> --non-interactive --sandbox --prompt-file "{prompt_file}"'
+    command_template: '<runner-cli> --non-interactive {sandbox_flag} --prompt-file "{prompt_file}"'
     sandbox: native
     timeout_sec: 600
     max_parallel: 1

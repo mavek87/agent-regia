@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Deterministic post-run verifier for agent-regia software workers.
+
+Checks the worker YAML report, git dirty/untracked files, Read-only files,
+and In-scope files, returning exit code 0 on PASS and 1 on FAIL.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+REQUIRED_REPORT_KEYS = (
+    "issue",
+    "status",
+    "files_changed",
+    "checks",
+    "summary",
+    "blockers",
+    "notes",
+)
+VALID_STATUSES = ("DONE", "BLOCKED", "FAILED")
+VALID_CHECK_RESULTS = ("pass", "fail", "skipped")
+
+
+def normalize_rel(path_str: str) -> str:
+    s = path_str.strip().replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    return s.rstrip("/")
+
+
+def matches_pattern(file_path: str, pattern: str) -> bool:
+    norm_file = normalize_rel(file_path)
+    norm_pat = normalize_rel(pattern)
+    if not norm_pat:
+        return False
+    if norm_file == norm_pat or norm_file.startswith(norm_pat + "/"):
+        return True
+    return fnmatch.fnmatch(norm_file, norm_pat)
+
+
+def git_dirty_files(cwd: Path) -> list[str]:
+    res = subprocess.run(
+        [
+            "git",
+            "-c",
+            "core.quotepath=false",
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+        ],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        sys.exit(f"ERROR: git status failed in {cwd}: {res.stderr.strip()}")
+
+    files: list[str] = []
+    for line in res.stdout.splitlines():
+        if len(line) < 4:
+            continue
+        raw_path = line[3:]
+        if " -> " in raw_path:
+            old_p, new_p = raw_path.split(" -> ", 1)
+            files.append(normalize_rel(old_p.strip('"')))
+            files.append(normalize_rel(new_p.strip('"')))
+        else:
+            files.append(normalize_rel(raw_path.strip('"')))
+    # Preserve order while deduplicating.
+    return list(dict.fromkeys(f for f in files if f))
+
+
+def validate_report(report_path: Path) -> tuple[dict[str, Any] | None, list[str]]:
+    errors: list[str] = []
+    if not report_path.is_file():
+        return None, [f"Missing report file: {report_path}"]
+    try:
+        data = yaml.safe_load(report_path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        return None, [f"Invalid YAML in {report_path}: {exc}"]
+
+    if not isinstance(data, dict):
+        return None, [f"Report root must be a YAML mapping: {report_path}"]
+
+    missing = [k for k in REQUIRED_REPORT_KEYS if k not in data]
+    if missing:
+        errors.append(f"Report missing required keys: {', '.join(missing)}")
+
+    status = data.get("status")
+    if status not in VALID_STATUSES:
+        errors.append(f"Invalid report status '{status}' (expected one of {', '.join(VALID_STATUSES)})")
+    elif status != "DONE":
+        errors.append(f"Worker reported status={status}")
+
+    for list_key in ("files_changed", "checks", "blockers", "notes"):
+        if list_key in data and not isinstance(data[list_key], list):
+            errors.append(f"Report field '{list_key}' must be a list")
+
+    checks = data.get("checks")
+    if isinstance(checks, list):
+        for idx, item in enumerate(checks):
+            if not isinstance(item, dict) or "cmd" not in item or "result" not in item:
+                errors.append(f"checks[{idx}] must have 'cmd' and 'result'")
+                continue
+            if item["result"] not in VALID_CHECK_RESULTS:
+                errors.append(f"checks[{idx}] has invalid result '{item['result']}'")
+            elif item["result"] == "fail":
+                errors.append(f"Worker check failed: {item['cmd']}")
+
+    return data, errors
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Verify a software worker's YAML report, scope, and read-only files."
+    )
+    parser.add_argument("--cwd", required=True, help="Target repo or worktree directory.")
+    parser.add_argument("--report", required=True, help="Path to worker YAML report.")
+    parser.add_argument(
+        "--in-scope",
+        action="append",
+        default=[],
+        help="Allowed file, directory, or glob (repeatable).",
+    )
+    parser.add_argument(
+        "--read-only",
+        action="append",
+        default=[],
+        help="Forbidden file, directory, or glob (repeatable).",
+    )
+    args = parser.parse_args()
+
+    cwd = Path(args.cwd).resolve()
+    if not cwd.is_dir():
+        sys.exit(f"ERROR: --cwd directory not found: {cwd}")
+    report_path = Path(args.report).resolve()
+
+    report, errors = validate_report(report_path)
+    dirty = git_dirty_files(cwd)
+
+    if args.read_only:
+        touched_ro = [f for f in dirty if any(matches_pattern(f, p) for p in args.read_only)]
+        if touched_ro:
+            errors.append(f"Read-only files modified: {', '.join(touched_ro)}")
+
+    if args.in_scope:
+        out_of_scope = [f for f in dirty if not any(matches_pattern(f, p) for p in args.in_scope)]
+        if out_of_scope:
+            errors.append(f"Out-of-scope files changed/untracked: {', '.join(out_of_scope)}")
+
+    verdict = "PASS" if not errors else "FAIL"
+    print(f"[verify-run] {verdict} (dirty_files={len(dirty)})")
+    if dirty:
+        print("  changed/untracked: " + ", ".join(dirty))
+    if report:
+        print(f"  report_status: {report.get('status')}")
+        if report.get("summary"):
+            print(f"  summary: {report.get('summary')}")
+        if report.get("blockers"):
+            print(f"  blockers: {report.get('blockers')}")
+        if report.get("notes"):
+            print(f"  notes: {report.get('notes')}")
+    for err in errors:
+        print(f"  ERROR: {err}", file=sys.stderr)
+
+    return 0 if not errors else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -10,7 +10,7 @@ Universal rules for every agent operating under `agent-regia`.
 - **Concise output:** omit preambles and filler; return structured facts or the requested report format.
 
 ## Target Project Layering
-Always read `<target-repo>/AGENTS.md` when present (except in isolated `read_only_web` tasks). Target repository conventions take precedence locally.
+Always read `<target-repo>/AGENTS.md` when present (except in `--web` research tasks). Target repository conventions take precedence locally.
 
 ## Worker Domain Index
 Open **only** the worker rules for your assigned domain:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic worker dispatcher for agent-regia.
+"""Deterministic worker runner for agent-regia.
 
 Handles worker lookup, GPU/resource flock serialization, OS sandboxing (bwrap),
 timeout enforcement, pi NDJSON stream formatting, and live log teeing.
@@ -23,14 +23,62 @@ from typing import Any
 import yaml
 
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-MODES = ("sandbox_write", "host", "read_only_local", "read_only_web")
+MODES = ("read", "write")
 STRIPPED_ENV_KEYS = (
     "SSH_AUTH_SOCK",
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "GITLAB_TOKEN",
+    "GLAB_TOKEN",
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",
+    "NPM_TOKEN",
+    "PYPI_TOKEN",
+    "KUBECONFIG",
+)
+
+MASKED_HOME_DIRS = (
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".config/gh",
+    ".config/glab",
+    ".config/gcloud",
+    ".kube",
+    ".docker",
+    ".password-store",
+    ".local/share/keyrings",
+    ".mozilla",
+    ".config/google-chrome",
+    ".config/chromium",
+    ".config/BraveSoftware",
+)
+
+MASKED_HOME_FILES = (
+    ".netrc",
+    ".git-credentials",
+    ".npmrc",
+    ".pypirc",
+    ".bash_history",
+    ".zsh_history",
+)
+
+WEB_MASKED_WORKSPACE_DIRS = (
+    "Documenti",
+    "Documents",
+    "Desktop",
+    "Scrivania",
+    "Scaricati",
+    "Downloads",
+    "Workspace",
+    "workspace",
+    "Projects",
+    "projects",
+    "repos",
+    "src",
+    "code",
+    "dev",
+    "Obsidian",
 )
 
 
@@ -146,7 +194,7 @@ def open_live_monitor(
                 )
                 if res.returncode == 0:
                     print(
-                        f"[dispatch] monitor: orca tab '{title}' ({sel})",
+                        f"[run-worker] monitor: orca tab '{title}' ({sel})",
                         file=sys.stderr,
                         flush=True,
                     )
@@ -181,8 +229,42 @@ def open_live_monitor(
         )
 
 
+def resolve_worktree_git_paths(exec_cwd: Path) -> list[Path]:
+    """Return .git entry plus any linked worktree gitdir/commondir paths."""
+    git_entry = exec_cwd / ".git"
+    if not git_entry.exists():
+        return []
+    paths = [git_entry]
+    if git_entry.is_file():
+        try:
+            first = git_entry.read_text(encoding="utf-8", errors="replace").splitlines()[0]
+            if first.startswith("gitdir:"):
+                raw = first.split("gitdir:", 1)[1].strip()
+                gitdir = (exec_cwd / raw).resolve()
+                if gitdir.exists():
+                    paths.append(gitdir)
+                    commondir_file = gitdir / "commondir"
+                    if commondir_file.is_file():
+                        common_rel = commondir_file.read_text(
+                            encoding="utf-8", errors="replace"
+                        ).strip()
+                        commondir = (gitdir / common_rel).resolve()
+                        if commondir.exists():
+                            paths.append(commondir)
+        except OSError:
+            pass
+    return paths
+
+
 def build_bwrap_cmd(
-    mode: str, exec_cwd: Path, target_cwd: Path | None, inner_cmd: str
+    mode: str,
+    web: bool,
+    root: Path,
+    exec_cwd: Path,
+    target_cwd: Path | None,
+    staged_prompt: Path,
+    report_path: Path,
+    inner_cmd: str,
 ) -> list[str]:
     if not shutil.which("bwrap"):
         sys.exit("ERROR: Worker requires sandbox=bwrap, but 'bwrap' is not installed.")
@@ -198,10 +280,24 @@ def build_bwrap_cmd(
         "/dev",
         "--proc",
         "/proc",
-        "--bind",
-        "/tmp",
+        "--tmpfs",
         "/tmp",
     ]
+
+    if web:
+        # Mask personal workspace/document trees under $HOME before re-exposing <agent-regia> read-only.
+        masked_roots: list[Path] = []
+        for rel in WEB_MASKED_WORKSPACE_DIRS:
+            p = home / rel
+            if p.is_dir():
+                cmd.extend(["--tmpfs", str(p)])
+                masked_roots.append(p.resolve())
+        if target_cwd and target_cwd.is_dir():
+            resolved_target = target_cwd.resolve()
+            if not any(resolved_target.is_relative_to(m) for m in masked_roots):
+                cmd.extend(["--tmpfs", str(resolved_target)])
+        if root.exists():
+            cmd.extend(["--ro-bind", str(root), str(root)])
 
     # Writable runner state/cache directories when present.
     for rel in (
@@ -210,36 +306,71 @@ def build_bwrap_cmd(
         ".local/share/opencode",
         ".local/state/opencode",
         ".config/opencode",
+        ".gemini",
+        ".claude",
+        ".codex",
         ".cache",
     ):
         p = home / rel
         if p.exists():
             cmd.extend(["--bind", str(p), str(p)])
+    claude_json = home / ".claude.json"
+    if claude_json.is_file():
+        cmd.extend(["--bind", str(claude_json), str(claude_json)])
 
-    # Mask local credential directories when present.
-    for rel in (".ssh", ".gnupg", ".aws", ".config/gh"):
+    # Mask local credential directories and secret dotfiles when present.
+    for rel in MASKED_HOME_DIRS:
         p = home / rel
         if p.is_dir():
             cmd.extend(["--tmpfs", str(p)])
+    for rel in MASKED_HOME_FILES:
+        p = home / rel
+        if p.is_file():
+            cmd.extend(["--ro-bind", "/dev/null", str(p)])
+    local_cfg = root / "workers.local.yaml"
+    if local_cfg.is_file():
+        cmd.extend(["--ro-bind", "/dev/null", str(local_cfg)])
 
-    if mode == "sandbox_write":
+    # Expose staged prompt (read-only) and report directory inside private /tmp.
+    cmd.extend(["--ro-bind", str(staged_prompt), str(staged_prompt)])
+    report_dir = report_path.parent
+    cmd.extend(["--bind", str(report_dir), str(report_dir)])
+
+    if web:
+        if not exec_cwd.is_relative_to(report_dir):
+            cmd.extend(["--bind", str(exec_cwd), str(exec_cwd)])
+    elif mode == "write":
         cmd.extend(["--bind", str(exec_cwd), str(exec_cwd)])
-        git_entry = exec_cwd / ".git"
-        if git_entry.exists():
-            cmd.extend(["--ro-bind", str(git_entry), str(git_entry)])
-    elif mode == "read_only_web" and target_cwd and target_cwd.is_dir():
-        cmd.extend(["--tmpfs", str(target_cwd)])
+        for git_path in resolve_worktree_git_paths(exec_cwd):
+            cmd.extend(["--ro-bind", str(git_path), str(git_path)])
+    elif mode == "read":
+        cmd.extend(["--ro-bind", str(exec_cwd), str(exec_cwd)])
 
     cmd.extend(["--chdir", str(exec_cwd), "--", "bash", "-o", "pipefail", "-c", inner_cmd])
     return cmd
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Dispatch an agent-regia worker.")
+    parser = argparse.ArgumentParser(description="Run an agent-regia worker.")
     parser.add_argument("--list", action="store_true", help="List configured workers and exit.")
     parser.add_argument("--worker", help="Worker ID from workers.local.yaml.")
     parser.add_argument("--task", help="Short task ID (e.g. issue-12 or spike-auth).")
-    parser.add_argument("--mode", choices=MODES, default="sandbox_write", help="Execution mode.")
+    parser.add_argument(
+        "--mode",
+        choices=MODES,
+        default="write",
+        help="Project filesystem permission: 'write' (default) or 'read' (read-only).",
+    )
+    parser.add_argument(
+        "--web",
+        action="store_true",
+        help="Web research task (isolated empty /tmp cwd, hides target repo; requires --mode read and supports_web).",
+    )
+    parser.add_argument(
+        "--no-sandbox",
+        action="store_true",
+        help="Disable worker sandbox (bwrap/native) for this task only (requires explicit user approval).",
+    )
     parser.add_argument("--cwd", help="Target repo or worktree directory.")
     parser.add_argument("--prompt", help="Path to prompt file.")
     parser.add_argument("--report", help="Optional path to expected report file.")
@@ -266,17 +397,20 @@ def main() -> int:
         sys.exit(f"ERROR: Unknown worker '{args.worker}'. Available: {', '.join(workers)}")
 
     worker = workers[args.worker]
-    if args.mode == "read_only_web" and not worker.get("supports_web", False):
-        sys.exit(f"ERROR: Worker '{args.worker}' has supports_web=false (cannot run read_only_web).")
+    if args.web:
+        if args.mode != "read":
+            sys.exit("ERROR: --web requires --mode read (never combine untrusted web browsing with repo writes).")
+        if not worker.get("supports_web", False):
+            sys.exit(f"ERROR: Worker '{args.worker}' has supports_web=false (cannot run with --web).")
 
     prompt_path = Path(args.prompt).resolve()
     if not prompt_path.is_file():
         sys.exit(f"ERROR: Prompt file not found: {prompt_path}")
 
     target_cwd = Path(args.cwd).resolve() if args.cwd else None
-    if args.mode != "read_only_web":
+    if not args.web:
         if not target_cwd or not target_cwd.is_dir():
-            sys.exit(f"ERROR: Valid --cwd is required for mode '{args.mode}'.")
+            sys.exit(f"ERROR: Valid --cwd is required for --mode {args.mode} (without --web).")
 
     project_slug = args.project or (target_cwd.name if target_cwd else "standalone")
     if not SAFE_ID_RE.match(project_slug):
@@ -293,8 +427,8 @@ def main() -> int:
     if prompt_path != staged_prompt:
         shutil.copyfile(prompt_path, staged_prompt)
 
-    ext = ".md" if args.mode.startswith("read_only") else ".yaml"
-    sub_dir = "research" if args.mode.startswith("read_only") else "reports"
+    ext = ".md" if args.mode == "read" else ".yaml"
+    sub_dir = "research" if args.mode == "read" else "reports"
     report_path = (
         Path(args.report).resolve()
         if args.report
@@ -303,7 +437,7 @@ def main() -> int:
     report_path.parent.mkdir(parents=True, exist_ok=True)
     log_path = base_tmp / "logs" / f"{args.task}.log"
 
-    if args.mode == "read_only_web":
+    if args.web:
         exec_cwd = base_tmp / "research" / "sandbox" / args.task
         if exec_cwd.exists():
             shutil.rmtree(exec_cwd)
@@ -312,25 +446,72 @@ def main() -> int:
         assert target_cwd is not None
         exec_cwd = target_cwd
 
+    sandbox_type = str(worker.get("sandbox", "none"))
+    mode_flags = worker.get("mode_flags")
+    mode_key = "no_sandbox" if args.no_sandbox else ("web" if args.web else args.mode)
+    if isinstance(mode_flags, dict) and mode_key in mode_flags:
+        sandbox_flag = str(mode_flags[mode_key] or "")
+    elif sandbox_type == "native":
+        sandbox_flag = "" if args.no_sandbox else str(worker.get("sandbox_flag", "--sandbox"))
+    else:
+        sandbox_flag = ""
+
     template = str(worker["command_template"])
+    if (
+        sandbox_type == "native"
+        and args.no_sandbox
+        and "{sandbox_flag}" not in template
+        and not (isinstance(mode_flags, dict) and "no_sandbox" in mode_flags)
+    ):
+        print(
+            f"[run-worker] WARNING: worker '{args.worker}' uses sandbox=native without "
+            "{sandbox_flag} or mode_flags.no_sandbox; hardcoded sandbox flags in command_template may stay active.",
+            file=sys.stderr,
+            flush=True,
+        )
+    if (
+        sandbox_type == "native"
+        and not args.no_sandbox
+        and (args.mode == "read" or args.web)
+        and not (isinstance(mode_flags, dict) and mode_key in mode_flags)
+    ):
+        print(
+            f"[run-worker] NOTE: worker '{args.worker}' uses sandbox=native without mode_flags.{mode_key}; "
+            "read-only/repo masking relies on runner flags and prompt rules (prefer sandbox=bwrap on Linux).",
+            file=sys.stderr,
+            flush=True,
+        )
+
     rendered_cmd = (
         template.replace("{prompt_file}", str(staged_prompt))
         .replace("{cwd}", str(exec_cwd))
         .replace("{report_file}", str(report_path))
+        .replace("{sandbox_flag}", sandbox_flag)
+        .replace("{mode}", args.mode)
     )
 
-    sandbox_type = str(worker.get("sandbox", "none"))
-    if args.mode != "host" and sandbox_type == "bwrap":
-        argv = build_bwrap_cmd(args.mode, exec_cwd, target_cwd, rendered_cmd)
+    if not args.no_sandbox and sandbox_type == "bwrap":
+        argv = build_bwrap_cmd(
+            args.mode,
+            args.web,
+            root,
+            exec_cwd,
+            target_cwd,
+            staged_prompt,
+            report_path,
+            rendered_cmd,
+        )
     else:
         argv = ["bash", "-o", "pipefail", "-c", rendered_cmd]
 
     env = os.environ.copy()
     env["GIT_OPTIONAL_LOCKS"] = "0"
     env["REGIA_MODE"] = args.mode
+    env["REGIA_WEB"] = "1" if args.web else "0"
+    env["REGIA_NO_SANDBOX"] = "1" if args.no_sandbox else "0"
     env["REGIA_PROMPT_FILE"] = str(staged_prompt)
     env["REGIA_REPORT_FILE"] = str(report_path)
-    if args.mode != "host":
+    if not args.no_sandbox:
         for k in STRIPPED_ENV_KEYS:
             env.pop(k, None)
 
@@ -347,13 +528,15 @@ def main() -> int:
         try:
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            print(f"[dispatch] waiting for concurrency_group lock '{group}'...", file=sys.stderr)
+            print(f"[run-worker] waiting for concurrency_group lock '{group}'...", file=sys.stderr)
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
 
+    effective_sandbox = "none (--no-sandbox)" if args.no_sandbox else sandbox_type
     print(
-        f"[dispatch] worker={args.worker} mode={args.mode} timeout={timeout_sec}s\n"
-        f"[dispatch] cwd={exec_cwd}\n"
-        f"[dispatch] log: tail -f {log_path}",
+        f"[run-worker] worker={args.worker} mode={args.mode} web={args.web} "
+        f"sandbox={effective_sandbox} timeout={timeout_sec}s\n"
+        f"[run-worker] cwd={exec_cwd}\n"
+        f"[run-worker] log: tail -f {log_path}",
         file=sys.stderr,
         flush=True,
     )
@@ -422,7 +605,7 @@ def main() -> int:
                         os.killpg(proc.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                msg = f"\n[dispatch] TIMEOUT after {timeout_sec}s (worker={args.worker}, task={args.task})\n"
+                msg = f"\n[run-worker] TIMEOUT after {timeout_sec}s (worker={args.worker}, task={args.task})\n"
                 sys.stderr.write(msg)
                 log_fh.write(msg)
                 return 124
@@ -430,7 +613,7 @@ def main() -> int:
             rc = proc.wait()
             elapsed = time.monotonic() - start
             print(
-                f"\n[dispatch] exit={rc} elapsed={elapsed:.1f}s report={report_path}",
+                f"\n[run-worker] exit={rc} elapsed={elapsed:.1f}s report={report_path}",
                 file=sys.stderr,
             )
             return rc

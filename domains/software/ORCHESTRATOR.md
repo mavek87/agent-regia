@@ -4,12 +4,12 @@ Extends [../../ORCHESTRATOR.md](../../ORCHESTRATOR.md) for software engineering 
 
 ## Proportional Tracking & Git Isolation
 Scale ceremony to task risk and parallelism:
-- **Single sequential task (1-2 files, standard lane):** GitHub Issue and `git worktree` are optional. Run directly or via `bin/dispatch --mode sandbox_write --cwd <target-repo>`, then verify report, diff, and checks.
+- **Single sequential task (1-2 files, standard lane):** GitHub Issue and `git worktree` are optional **only if `<target-repo>` has a clean `git status`** (otherwise use an isolated `git worktree` so `git diff` and rollbacks never touch pre-existing local edits). Run directly (for trivial `<=15` line edits after user confirmation) or via `bin/run-worker --mode write --cwd <target-repo>`, then verify report, diff, and checks. On failure before retry/escalation, revert only the worker's changes cleanly.
 - **Multi-task feature, parallel workers, or contract-first lane:** mandatory GitHub Issue (`gh`) + isolated `git worktree` per task:
   1. Confirm parallel tasks touch **completely disjoint files**.
   2. Record current `<base-branch>` (never hardcode `main`).
   3. Create worktree: `git worktree add -b agent/issue-<N> <worktree-path> <base-branch>`.
-  4. Dispatch with `--cwd <worktree-path>` and `--mode sandbox_write` (use `--mode host` only with explicit user approval for OS/GUI/hardware/deps, typically `max_parallel: 1`).
+  4. Dispatch with `--cwd <worktree-path>` and `--mode write` (add `--no-sandbox` only with explicit user approval for OS/GUI/hardware/deps, typically `max_parallel: 1`).
 
 ## GitHub Issues & Decomposition (`gh`)
 Owned strictly by the orchestrator (never workers).
@@ -34,8 +34,8 @@ Pick one explicit lane per task:
 Enable a runner's autonomous goal loop only when `supports_goal_loop: true` in `workers.local.yaml` and acceptance criteria are automatically verifiable. Exit once checks pass and diff is clean, or stop after 2 blocked attempts and escalate one tier.
 
 ## Review, Merge & Cleanup
-1. Read `/tmp/agent-regia/<project>/reports/<task>.yaml`.
-2. Inspect `git status --short --untracked-files=all`, `git diff`, and any new untracked files for: (a) spec, scope, and `Read-only files` compliance; (b) code/test quality (`blocking` vs `nit`).
+1. Run `<agent-regia>/bin/verify-run --cwd <dir> --report /tmp/agent-regia/<project>/reports/<task>.yaml [--in-scope ...] [--read-only ...]` to verify the YAML report, scope, and `Read-only files` deterministically.
+2. Inspect `git status --short --untracked-files=all`, `git diff`, and any new untracked files for: (a) spec and contract compliance; (b) code/test quality (`blocking` vs `nit`).
 3. When using a worktree/branch:
    - Commit verified changes on `agent/issue-<N>` (`Fixes #N`, or `Refs #N` if manual UI/hardware confirmation is pending).
    - Merge `agent/issue-<N>` into `<base-branch>` (open a PR instead when requested; stop and ask on merge conflicts).

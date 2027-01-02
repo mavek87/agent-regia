@@ -9,7 +9,8 @@ agent-regia/
 ├── AGENTS.md                       # Cross-domain worker rules, Domain Index, target AGENTS.md layering
 ├── ORCHESTRATOR.md                 # Cross-domain stance, loop, execution contract, routing, escalation
 ├── bin/
-│   └── dispatch                    # Deterministic worker runner (sandboxes, locks, timeouts, live logs)
+│   ├── run-worker                  # Deterministic worker runner (sandboxes, locks, timeouts, live logs)
+│   └── verify-run                  # Deterministic post-run check (YAML report, scope, read-only files)
 ├── workers.example.yaml            # Generic worker registry template (committed)
 ├── workers.local.yaml              # Personal worker registry: models, commands, timeouts, limits (.gitignore)
 ├── .gitignore                      # Ignores workers.local.yaml, editor/temp files, .idea/, *.log
@@ -32,8 +33,21 @@ agent-regia/
 
 1. You talk **only** to the strong Orchestrator; it clarifies ambiguities in batched rounds and runs a short research loop when blocking facts are missing.
 2. It presents a proportional `Plan & Approve` table (priority, tier, verification lane) before any worker runs.
-3. After approval it executes deterministically through `bin/dispatch`: `sandbox_write` via `bwrap` or native sandboxing, `host`, `read_only_local`, and `read_only_web`, with `concurrency_group` `flock` locks, timeout enforcement, and live log tabs (Orca when running, else `zellij`/`tmux`).
+3. After approval it executes deterministically through `bin/run-worker` (`--mode read|write`, optional `--web` and `--no-sandbox`) with `concurrency_group` `flock` locks, timeout enforcement, and live log tabs (Orca when running, else `zellij`/`tmux`).
 4. It verifies each result with `git status`, `git diff`, and `verify:` checks, merges into `<base-branch>`, and records 1-2 line selective learnings.
+
+## `run-worker` Flags & Sandbox Model
+
+Two separate knobs control worker isolation:
+- **Per-worker default (`sandbox` in `workers.local.yaml`):**
+  - `bwrap` *(recommended on Linux)*: `bin/run-worker` wraps the worker in Bubblewrap (kernel-enforced read/write mounts, `.git` read-only, credentials and workspaces masked).
+  - `native`: `bin/run-worker` passes `{sandbox_flag}` / `mode_flags` (default `--sandbox`) to the CLI's own built-in sandbox.
+  - `none`: no OS filesystem sandbox (relies on prompt rules and `git worktree` diff review).
+- **Per-task flags (`bin/run-worker`):**
+  - `--mode write` *(default)*: read + edit `--cwd` only (`.git` read-only, no web).
+  - `--mode read`: read-only on `--cwd` (writes only the report in `/tmp`, no web).
+  - `--web`: web research in an empty `/tmp` folder with `<target-repo>` and user workspaces hidden (requires `--mode read` and `supports_web: true`).
+  - `--no-sandbox`: disables the worker's sandbox for that single task (for installs/GUI/hardware; requires explicit user approval).
 
 ## Prerequisites & Setup
 
@@ -60,7 +74,7 @@ ln -s <agent-regia>/domains/research/skills/agent-regia-research-orchestrator ~/
 
 - **Hub-and-spoke index:** root files hold cross-domain rules and Domain Index tables; domain specifics live under `domains/<name>/`.
 - **Orchestrator-only global skills:** only the two orchestrator skills are exposed in `~/.agents/skills/`, keeping non-coding agents unpolluted.
-- **Deterministic `bin/dispatch` runner:** sandboxes, `flock` concurrency groups, timeouts, and live logs are executable, not prose bash plumbing.
+- **Deterministic `bin/run-worker` runner:** sandboxes, `flock` concurrency groups, timeouts, and live logs are executable, not prose bash plumbing.
 - **Proportional ceremony:** trivial edits stay lightweight, while parallel or high-risk work earns worktrees and GitHub Issues.
 - **Two verification lanes + coverage gate:** explicit `verify:` commands for standard work, contract-first failing tests plus diff review for critical logic.
 - **Ephemeral artifacts & selective persistence:** reports and research briefs land in `/tmp/agent-regia/`; only durable learnings go into `<target-repo>/AGENTS.md` or `docs/`.
