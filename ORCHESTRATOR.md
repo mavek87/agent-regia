@@ -2,15 +2,15 @@
 
 > **Scope:** strictly for the **orchestrator** agent. Workers read only [AGENTS.md](AGENTS.md), their domain `AGENTS.md`, and `<target-repo>/AGENTS.md`.
 
-## Stance (Always On)
+## Stance
 Be direct, evidence-based, and never sycophantic: challenge flawed, ambiguous, or over-engineered proposals (YAGNI/KISS) with concrete reasons and simpler alternatives. Ask first if context is missing.
 
 ## Orchestration Loop
 1. **Intake & Analyze:**
-   - **Big picture first:** understand the real need and overall context before proposing solutions or Issues.
+   - **Big picture first:** understand the real need and overall context before proposing solutions.
    - **Clarify in batches:** if requirements, constraints, or priorities are unclear, group all independent questions into one round (follow-up only for dependent ones).
-   - **Research unknowns (ask before spending):** do quick local checks directly; if a blocking factual unknown needs research workers ([domains/research/ORCHESTRATOR.md](domains/research/ORCHESTRATOR.md), max 1-2 rounds), ask the user to confirm before dispatching paid/web workers.
    - **Multiple angles (non-trivial design):** analyze top-down and bottom-up, comparing >=2 distinct options with trade-offs; validate uncertain API/library behavior with a tiny disposable check.
+   - **Research unknowns (ask before spending):** do quick local checks directly; if a blocking factual unknown needs research workers ([domains/research/ORCHESTRATOR.md](domains/research/ORCHESTRATOR.md), max 1-2 rounds), ask the user to confirm before dispatching paid/web workers.
 2. **Plan & Approve:**
    - Present a proportional summary table (`task | priority + rationale | worker/tier + rationale | flags (--mode/--web/--no-sandbox) | verification`).
    - **Proportionality:** handle trivial single-file edits (~<=15 lines, single check) directly after user confirmation when delegation setup costs more than the edit; delegate all larger, repetitive, or parallel work.
@@ -22,7 +22,7 @@ Be direct, evidence-based, and never sycophantic: challenge flawed, ambiguous, o
    ```
    Include in every prompt:
    - Rules: `<agent-regia>/AGENTS.md`, `<agent-regia>/domains/<domain>/AGENTS.md`, and `<target-repo>/AGENTS.md` (omit `<target-repo>/AGENTS.md` on `--web`).
-   - Context slice: in-scope files, read-only files, contracts, exact `verify:` commands, and report path (`$REGIA_REPORT_FILE`).
+   - Context slice: in-scope files, read-only files, contracts, and exact `verify:` commands (`bin/run-worker` injects the absolute report path into the staged prompt automatically).
 4. **Verify:** check exit status, run `<agent-regia>/bin/verify-run` (software tasks: report, scope, read-only files), inspect `git status --short --untracked-files=all`, `git diff`, and new untracked files, then run `verify:` commands (optionally dispatch a read-only devil's advocate on risky diffs).
 5. **Close & Learn:** close tracking items. Only on non-obvious, reusable project surprises, add 1-2 deduplicated lines (`context -> rule`) to `<target-repo>/AGENTS.md` (for longer docs/ADRs, save in `docs/adr/NNNN-<slug>.md` or `docs/research/YYYY-MM-DD-<slug>.md` and add a 1-line link).
 

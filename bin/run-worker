@@ -422,11 +422,6 @@ def main() -> int:
     locks_dir = Path("/tmp/agent-regia/locks")
     locks_dir.mkdir(parents=True, exist_ok=True)
 
-    # Copy prompt inside /tmp/agent-regia so it remains accessible inside any sandbox.
-    staged_prompt = base_tmp / "prompts" / f"{args.task}.md"
-    if prompt_path != staged_prompt:
-        shutil.copyfile(prompt_path, staged_prompt)
-
     ext = ".md" if args.mode == "read" else ".yaml"
     sub_dir = "research" if args.mode == "read" else "reports"
     report_path = (
@@ -436,6 +431,19 @@ def main() -> int:
     )
     report_path.parent.mkdir(parents=True, exist_ok=True)
     log_path = base_tmp / "logs" / f"{args.task}.log"
+
+    # Stage prompt in /tmp/agent-regia with the resolved absolute report path injected.
+    staged_prompt = base_tmp / "prompts" / f"{args.task}.md"
+    prompt_text = prompt_path.read_text(encoding="utf-8")
+    report_str = str(report_path)
+    prompt_text = (
+        prompt_text.replace("{report_file}", report_str)
+        .replace("${REGIA_REPORT_FILE}", report_str)
+        .replace("$REGIA_REPORT_FILE", report_str)
+    )
+    if report_str not in prompt_text:
+        prompt_text = prompt_text.rstrip() + f"\n\n---\nWrite your final report to: {report_str}\n"
+    staged_prompt.write_text(prompt_text, encoding="utf-8")
 
     if args.web:
         exec_cwd = base_tmp / "research" / "sandbox" / args.task
