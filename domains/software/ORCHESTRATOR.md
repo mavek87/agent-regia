@@ -34,8 +34,8 @@ Pick one explicit lane per task:
 Enable a runner's autonomous goal loop only when `supports_goal_loop: true` in `workers.local.yaml` and acceptance criteria are automatically verifiable. Exit once checks pass and diff is clean, or stop after 2 blocked attempts and escalate one tier.
 
 ## Review, Merge & Cleanup
-1. Run `<agent-regia>/bin/verify-run --cwd <dir> --report /tmp/agent-regia/<project>/reports/<task>.yaml [--in-scope ...] [--read-only ...]` to verify the YAML report, scope, and `Read-only files` deterministically.
-2. Inspect `git status --short --untracked-files=all`, `git diff`, and any new untracked files for: (a) spec and contract compliance; (b) code/test quality (`blocking` vs `nit`).
+1. Run `<agent-regia>/bin/verify-run --cwd <dir> --report /tmp/agent-regia/<project>/reports/<task>.yaml [--in-scope ...] [--read-only ...] [--cmd "<verify-cmd>" ...]` to validate the YAML report, scope, `Read-only files`, and real `verify:` exit codes deterministically.
+2. Inspect `git status --short --untracked-files=all`, `git diff`, and any new untracked files for: (a) spec and contract compliance; (b) code/test quality and **caller tracing** of modified signatures (`blocking` vs `nit`).
 3. When using a worktree/branch:
    - Commit verified changes on `agent/issue-<N>` (`Fixes #N`, or `Refs #N` if manual UI/hardware confirmation is pending).
    - Merge `agent/issue-<N>` into `<base-branch>` (open a PR instead when requested; stop and ask on merge conflicts).

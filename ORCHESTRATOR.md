@@ -23,7 +23,7 @@ Be direct, evidence-based, and never sycophantic: challenge flawed, ambiguous, o
    Include in every prompt:
    - Rules: `<agent-regia>/AGENTS.md`, `<agent-regia>/domains/<domain>/AGENTS.md`, and `<target-repo>/AGENTS.md` (omit `<target-repo>/AGENTS.md` on `--web`).
    - Context slice: in-scope files, read-only files, contracts, and exact `verify:` commands (`bin/run-worker` injects the absolute report path into the staged prompt automatically).
-4. **Verify:** check exit status, run `<agent-regia>/bin/verify-run` (software tasks: report, scope, read-only files), inspect `git status --short --untracked-files=all`, `git diff`, and new untracked files, then run `verify:` commands (optionally dispatch a read-only devil's advocate on risky diffs).
+4. **Verify:** check exit status, run `<agent-regia>/bin/verify-run` (software tasks: validates report, scope, read-only files, and executes `--cmd` `verify:` gates), inspect `git status --short --untracked-files=all`, `git diff`, and new untracked files (for risky diffs, optionally dispatch a read-only devil's advocate tasked with caller tracing and failure modes).
 5. **Close & Learn:** close tracking items. Only on non-obvious, reusable project surprises, add 1-2 deduplicated lines (`context -> rule`) to `<target-repo>/AGENTS.md` (for longer docs/ADRs, save in `docs/adr/NNNN-<slug>.md` or `docs/research/YYYY-MM-DD-<slug>.md` and add a 1-line link).
 
 ## Execution Contract, Permissions & Sandboxing

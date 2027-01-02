@@ -137,6 +137,12 @@ def main() -> int:
         default=[],
         help="Forbidden file, directory, or glob (repeatable).",
     )
+    parser.add_argument(
+        "--cmd",
+        action="append",
+        default=[],
+        help="Verification command to execute in --cwd as a real completion gate (repeatable).",
+    )
     args = parser.parse_args()
 
     cwd = Path(args.cwd).resolve()
@@ -157,10 +163,30 @@ def main() -> int:
         if out_of_scope:
             errors.append(f"Out-of-scope files changed/untracked: {', '.join(out_of_scope)}")
 
+    cmd_results: list[tuple[str, int]] = []
+    for verify_cmd in args.cmd:
+        res = subprocess.run(
+            ["bash", "-o", "pipefail", "-c", verify_cmd],
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        cmd_results.append((verify_cmd, res.returncode))
+        if res.returncode != 0:
+            tail = (res.stderr or res.stdout).strip().splitlines()[-3:]
+            snippet = " | ".join(tail) if tail else "no output"
+            errors.append(
+                f"Verify command failed (exit {res.returncode}): {verify_cmd} -> {snippet}"
+            )
+
     verdict = "PASS" if not errors else "FAIL"
-    print(f"[verify-run] {verdict} (dirty_files={len(dirty)})")
+    print(f"[verify-run] {verdict} (dirty_files={len(dirty)}, cmds={len(cmd_results)})")
     if dirty:
         print("  changed/untracked: " + ", ".join(dirty))
+    for verify_cmd, rc in cmd_results:
+        status_label = "pass" if rc == 0 else f"fail(exit={rc})"
+        print(f"  cmd [{status_label}]: {verify_cmd}")
     if report:
         print(f"  report_status: {report.get('status')}")
         if report.get("summary"):
