@@ -8,3 +8,5 @@ workers.local.yaml
 .idea/
 .vscode/
 *.log
+__pycache__/
+*.pyc
