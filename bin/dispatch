@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""Deterministic worker dispatcher for agent-regia.
+
+Handles worker lookup, GPU/resource flock serialization, OS sandboxing (bwrap),
+timeout enforcement, pi NDJSON stream formatting, and live log teeing.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+MODES = ("sandbox_write", "host", "read_only_local", "read_only_web")
+STRIPPED_ENV_KEYS = (
+    "SSH_AUTH_SOCK",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GITLAB_TOKEN",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+)
+
+
+def repo_root() -> Path:
+    env_dir = os.environ.get("AGENT_REGIA_DIR")
+    if env_dir:
+        return Path(env_dir).resolve()
+    return Path(__file__).resolve().parent.parent
+
+
+def load_workers(root: Path) -> dict[str, dict[str, Any]]:
+    cfg_path = root / "workers.local.yaml"
+    if not cfg_path.is_file():
+        sys.exit(
+            f"ERROR: Missing {cfg_path}. Copy workers.example.yaml to workers.local.yaml first."
+        )
+    data = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+    entries = data.get("workers") or []
+    return {str(w["id"]): w for w in entries if isinstance(w, dict) and "id" in w}
+
+
+def format_pi_json_line(raw_line: str) -> str | None:
+    stripped = raw_line.strip()
+    if not stripped:
+        return None
+    try:
+        ev = json.loads(stripped)
+    except json.JSONDecodeError:
+        return raw_line if raw_line.endswith("\n") else raw_line + "\n"
+    if not isinstance(ev, dict):
+        return None
+
+    ev_type = ev.get("type")
+    if ev_type == "tool_execution_start":
+        args_s = json.dumps(ev.get("args", {}), ensure_ascii=True)
+        return f"\n[tool] {ev.get('toolName', '?')} {args_s}\n"
+    if ev_type == "tool_execution_end":
+        status = "ERR" if ev.get("isError") else "ok"
+        return f"[tool:{status}] {ev.get('toolName', '?')}\n"
+    if ev_type == "message_update":
+        ame = ev.get("assistantMessageEvent") or {}
+        ame_type = ame.get("type")
+        if ame_type == "thinking_start":
+            return "\n[think] "
+        if ame_type == "thinking_delta":
+            return str(ame.get("delta", ""))
+        if ame_type == "text_start":
+            return "\n[text] "
+        if ame_type == "text_delta":
+            return str(ame.get("delta", ""))
+    if ev_type == "agent_settled":
+        return "\n[done]\n"
+    return None
+
+
+def resolve_orca_cli() -> str | None:
+    """Resolve Orca CLI without ever invoking GNOME /usr/bin/orca on Linux."""
+    if os.environ.get("ORCA_CLI_COMMAND"):
+        return os.environ["ORCA_CLI_COMMAND"]
+    if os.environ.get("ORCA_DEV_REPO_ROOT") and shutil.which("orca-dev"):
+        return "orca-dev"
+    if shutil.which("orca-ide"):
+        return "orca-ide"
+    return None
+
+
+def orca_is_running(orca_cli: str) -> bool:
+    try:
+        res = subprocess.run(
+            [orca_cli, "status", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if res.returncode != 0:
+            return False
+        data = json.loads(res.stdout)
+        result = data.get("result") or {}
+        app = result.get("app") or {}
+        rt = result.get("runtime") or {}
+        return bool(app.get("running")) and bool(rt.get("reachable"))
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        return False
+
+
+def open_live_monitor(
+    task_id: str, worker_id: str, log_file: Path, target_cwd: Path | None
+) -> None:
+    title = f"{task_id} ({worker_id})"
+    orca_cli = resolve_orca_cli()
+    if orca_cli and orca_is_running(orca_cli):
+        selectors = [f"path:{target_cwd}", "active"] if target_cwd else ["active"]
+        for sel in selectors:
+            try:
+                res = subprocess.run(
+                    [
+                        orca_cli,
+                        "terminal",
+                        "create",
+                        "--worktree",
+                        sel,
+                        "--title",
+                        title,
+                        "--command",
+                        f"tail -f '{log_file}'",
+                        "--json",
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3,
+                    check=False,
+                )
+                if res.returncode == 0:
+                    print(
+                        f"[dispatch] monitor: orca tab '{title}' ({sel})",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    return
+            except (OSError, subprocess.SubprocessError):
+                break
+
+    if os.environ.get("ZELLIJ") and shutil.which("zellij"):
+        subprocess.run(
+            [
+                "zellij",
+                "action",
+                "new-tab",
+                "--no-focus",
+                "--name",
+                task_id,
+                "--",
+                "tail",
+                "-f",
+                str(log_file),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    elif os.environ.get("TMUX") and shutil.which("tmux"):
+        subprocess.run(
+            ["tmux", "new-window", "-d", "-n", task_id, f"tail -f '{log_file}'"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+
+
+def build_bwrap_cmd(
+    mode: str, exec_cwd: Path, target_cwd: Path | None, inner_cmd: str
+) -> list[str]:
+    if not shutil.which("bwrap"):
+        sys.exit("ERROR: Worker requires sandbox=bwrap, but 'bwrap' is not installed.")
+
+    home = Path.home()
+    cmd = [
+        "bwrap",
+        "--die-with-parent",
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--bind",
+        "/tmp",
+        "/tmp",
+    ]
+
+    # Writable runner state/cache directories when present.
+    for rel in (
+        ".pi",
+        ".opencode",
+        ".local/share/opencode",
+        ".local/state/opencode",
+        ".config/opencode",
+        ".cache",
+    ):
+        p = home / rel
+        if p.exists():
+            cmd.extend(["--bind", str(p), str(p)])
+
+    # Mask local credential directories when present.
+    for rel in (".ssh", ".gnupg", ".aws", ".config/gh"):
+        p = home / rel
+        if p.is_dir():
+            cmd.extend(["--tmpfs", str(p)])
+
+    if mode == "sandbox_write":
+        cmd.extend(["--bind", str(exec_cwd), str(exec_cwd)])
+        git_entry = exec_cwd / ".git"
+        if git_entry.exists():
+            cmd.extend(["--ro-bind", str(git_entry), str(git_entry)])
+    elif mode == "read_only_web" and target_cwd and target_cwd.is_dir():
+        cmd.extend(["--tmpfs", str(target_cwd)])
+
+    cmd.extend(["--chdir", str(exec_cwd), "--", "bash", "-o", "pipefail", "-c", inner_cmd])
+    return cmd
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Dispatch an agent-regia worker.")
+    parser.add_argument("--list", action="store_true", help="List configured workers and exit.")
+    parser.add_argument("--worker", help="Worker ID from workers.local.yaml.")
+    parser.add_argument("--task", help="Short task ID (e.g. issue-12 or spike-auth).")
+    parser.add_argument("--mode", choices=MODES, default="sandbox_write", help="Execution mode.")
+    parser.add_argument("--cwd", help="Target repo or worktree directory.")
+    parser.add_argument("--prompt", help="Path to prompt file.")
+    parser.add_argument("--report", help="Optional path to expected report file.")
+    parser.add_argument("--project", help="Optional project slug for /tmp/agent-regia/<project>.")
+    parser.add_argument("--timeout", type=int, help="Override worker timeout_sec.")
+    args = parser.parse_args()
+
+    root = repo_root()
+    workers = load_workers(root)
+
+    if args.list:
+        for wid, w in workers.items():
+            print(
+                f"{wid:22s} tier={w.get('tier','?'):11s} "
+                f"sandbox={w.get('sandbox','none'):6s} web={bool(w.get('supports_web'))}"
+            )
+        return 0
+
+    if not args.worker or not args.task or not args.prompt:
+        parser.error("--worker, --task, and --prompt are required unless --list is used.")
+    if not SAFE_ID_RE.match(args.task):
+        sys.exit(f"ERROR: Unsafe --task '{args.task}' (use letters, digits, '.', '_', '-').")
+    if args.worker not in workers:
+        sys.exit(f"ERROR: Unknown worker '{args.worker}'. Available: {', '.join(workers)}")
+
+    worker = workers[args.worker]
+    if args.mode == "read_only_web" and not worker.get("supports_web", False):
+        sys.exit(f"ERROR: Worker '{args.worker}' has supports_web=false (cannot run read_only_web).")
+
+    prompt_path = Path(args.prompt).resolve()
+    if not prompt_path.is_file():
+        sys.exit(f"ERROR: Prompt file not found: {prompt_path}")
+
+    target_cwd = Path(args.cwd).resolve() if args.cwd else None
+    if args.mode != "read_only_web":
+        if not target_cwd or not target_cwd.is_dir():
+            sys.exit(f"ERROR: Valid --cwd is required for mode '{args.mode}'.")
+
+    project_slug = args.project or (target_cwd.name if target_cwd else "standalone")
+    if not SAFE_ID_RE.match(project_slug):
+        project_slug = re.sub(r"[^A-Za-z0-9._-]+", "-", project_slug).strip("-") or "project"
+
+    base_tmp = Path("/tmp/agent-regia") / project_slug
+    for sub in ("prompts", "reports", "logs", "research"):
+        (base_tmp / sub).mkdir(parents=True, exist_ok=True)
+    locks_dir = Path("/tmp/agent-regia/locks")
+    locks_dir.mkdir(parents=True, exist_ok=True)
+
+    # Copy prompt inside /tmp/agent-regia so it remains accessible inside any sandbox.
+    staged_prompt = base_tmp / "prompts" / f"{args.task}.md"
+    if prompt_path != staged_prompt:
+        shutil.copyfile(prompt_path, staged_prompt)
+
+    ext = ".md" if args.mode.startswith("read_only") else ".yaml"
+    sub_dir = "research" if args.mode.startswith("read_only") else "reports"
+    report_path = (
+        Path(args.report).resolve()
+        if args.report
+        else (base_tmp / sub_dir / f"{args.task}{ext}")
+    )
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path = base_tmp / "logs" / f"{args.task}.log"
+
+    if args.mode == "read_only_web":
+        exec_cwd = base_tmp / "research" / "sandbox" / args.task
+        if exec_cwd.exists():
+            shutil.rmtree(exec_cwd)
+        exec_cwd.mkdir(parents=True, exist_ok=True)
+    else:
+        assert target_cwd is not None
+        exec_cwd = target_cwd
+
+    template = str(worker["command_template"])
+    rendered_cmd = (
+        template.replace("{prompt_file}", str(staged_prompt))
+        .replace("{cwd}", str(exec_cwd))
+        .replace("{report_file}", str(report_path))
+    )
+
+    sandbox_type = str(worker.get("sandbox", "none"))
+    if args.mode != "host" and sandbox_type == "bwrap":
+        argv = build_bwrap_cmd(args.mode, exec_cwd, target_cwd, rendered_cmd)
+    else:
+        argv = ["bash", "-o", "pipefail", "-c", rendered_cmd]
+
+    env = os.environ.copy()
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    env["REGIA_MODE"] = args.mode
+    env["REGIA_PROMPT_FILE"] = str(staged_prompt)
+    env["REGIA_REPORT_FILE"] = str(report_path)
+    if args.mode != "host":
+        for k in STRIPPED_ENV_KEYS:
+            env.pop(k, None)
+
+    timeout_sec = int(args.timeout or worker.get("timeout_sec", 600))
+    output_filter = str(worker.get("output_filter", "raw"))
+    group = worker.get("concurrency_group")
+
+    lock_fh = None
+    if group:
+        if not SAFE_ID_RE.match(str(group)):
+            sys.exit(f"ERROR: Invalid concurrency_group '{group}'.")
+        lock_file = locks_dir / f"{group}.lock"
+        lock_fh = open(lock_file, "w", encoding="utf-8")
+        try:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"[dispatch] waiting for concurrency_group lock '{group}'...", file=sys.stderr)
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+
+    print(
+        f"[dispatch] worker={args.worker} mode={args.mode} timeout={timeout_sec}s\n"
+        f"[dispatch] cwd={exec_cwd}\n"
+        f"[dispatch] log: tail -f {log_path}",
+        file=sys.stderr,
+        flush=True,
+    )
+
+    try:
+        with open(log_path, "w", encoding="utf-8") as log_fh:
+            open_live_monitor(args.task, args.worker, log_path, target_cwd)
+            start = time.monotonic()
+            proc = subprocess.Popen(
+                argv,
+                cwd=str(exec_cwd),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                errors="replace",
+                start_new_session=True,
+            )
+            assert proc.stdout is not None
+            timed_out = False
+            while True:
+                if time.monotonic() - start > timeout_sec:
+                    timed_out = True
+                    break
+                # Poll line-by-line while honoring timeout via select.
+                import select
+
+                ready, _, _ = select.select([proc.stdout], [], [], 1.0)
+                if ready:
+                    line = proc.stdout.readline()
+                    if not line:
+                        break
+                    out = (
+                        format_pi_json_line(line)
+                        if output_filter == "pi_json"
+                        else line
+                    )
+                    if out:
+                        sys.stdout.write(out)
+                        sys.stdout.flush()
+                        log_fh.write(out)
+                        log_fh.flush()
+                elif proc.poll() is not None:
+                    rest = proc.stdout.read()
+                    if rest:
+                        for rem in rest.splitlines(keepends=True):
+                            out = (
+                                format_pi_json_line(rem)
+                                if output_filter == "pi_json"
+                                else rem
+                            )
+                            if out:
+                                sys.stdout.write(out)
+                                log_fh.write(out)
+                        sys.stdout.flush()
+                        log_fh.flush()
+                    break
+
+            if timed_out:
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    time.sleep(2)
+                    if proc.poll() is None:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                msg = f"\n[dispatch] TIMEOUT after {timeout_sec}s (worker={args.worker}, task={args.task})\n"
+                sys.stderr.write(msg)
+                log_fh.write(msg)
+                return 124
+
+            rc = proc.wait()
+            elapsed = time.monotonic() - start
+            print(
+                f"\n[dispatch] exit={rc} elapsed={elapsed:.1f}s report={report_path}",
+                file=sys.stderr,
+            )
+            return rc
+    finally:
+        if lock_fh is not None:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+            lock_fh.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

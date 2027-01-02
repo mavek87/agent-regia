@@ -1,21 +1,21 @@
-# AGENTS.md - Shared Rules
+# AGENTS.md - Shared Worker & Agent Rules
 
-Rules that apply to **every** agent operating under `agent-regia`, regardless of domain.
+Universal rules for every agent operating under `agent-regia`.
 
 ## Core Principles
-- **Clarity and honesty:** when a requirement or constraint is genuinely ambiguous or blocking, state the doubt and ask for clarification instead of making unstated assumptions (domains may apply stricter rules where needed).
-- **Strict scope:** execute only the assigned task; do not modify files or resources outside scope.
-- **No fabrication:** never invent sources, facts, quotes, tool outputs, or unverified results. Clearly state what was verified and what was not.
-- **Safety and integrity:** never read, overwrite, delete, or expose sensitive data, personal assets, or files outside the assigned task scope without explicit confirmation.
-- **Concise output:** be concise and precise; omit unrequested preambles or discursive summaries (beyond any required structured report).
+- **Clarity:** when a blocking requirement is ambiguous, state the doubt and ask instead of guessing.
+- **Strict scope:** execute only the assigned task; never touch files or resources outside scope.
+- **No fabrication:** never invent sources, APIs, tool outputs, or unverified results. State clearly what was verified.
+- **Safety:** never read, expose, overwrite, or delete secrets, credentials, or personal files outside task scope.
+- **Concise output:** omit preambles and filler; return structured facts or the requested report format.
 
-## Domain Index
-Open **only** the domain relevant to the current task (avoid loading irrelevant rules into context):
+## Target Project Layering
+Always read `<target-repo>/AGENTS.md` when present (except in isolated `read_only_web` tasks). Target repository conventions take precedence locally.
 
-| Domain | When to use | Worker rules | Orchestrator flow |
-|---|---|---|---|
-| **software** | Writing, fixing, refactoring, testing, and reviewing code | [domains/software/AGENTS.md](domains/software/AGENTS.md) | [domains/software/ORCHESTRATOR.md](domains/software/ORCHESTRATOR.md) |
-| **research** | Read-only codebase spikes, technical investigations, and pre-project studies | [domains/research/AGENTS.md](domains/research/AGENTS.md) | [domains/research/ORCHESTRATOR.md](domains/research/ORCHESTRATOR.md) |
+## Worker Domain Index
+Open **only** the worker rules for your assigned domain:
 
-## Target Project Configuration
-When operating on an external repository (target project), always read the `AGENTS.md` at the target project's root as well. Its specific rules stack on top of these and take precedence for local repository conventions.
+| Domain | When to use | Worker rules |
+|---|---|---|
+| **software** | Writing, fixing, refactoring, and testing code | [domains/software/AGENTS.md](domains/software/AGENTS.md) |
+| **research** | Read-only codebase spikes and technical/web investigations | [domains/research/AGENTS.md](domains/research/AGENTS.md) |

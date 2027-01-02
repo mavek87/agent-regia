@@ -1,120 +1,114 @@
-# Generic template for configuring your workers.
-# Copy this file to workers.local.yaml (gitignored) and customize it.
+# Generic worker registry template.
+# Copy to workers.local.yaml (gitignored) and customize for your machine.
 #
-# Supported tiers:
-#   free_local  -> zero-cost local model (often max_parallel: 1)
-#   cheap       -> low-cost cloud model for simple, repetitive tasks
-#   medium      -> mid-tier model for technical integrations and isolated tasks
-#   strong      -> strong model for architecture, subtle bugs, and final review
-#   last_resort -> very low quota, reserved for small critical tasks
+# Tiers: free_local | cheap | medium | strong | last_resort
+# Task modes (selected per task via bin/dispatch --mode):
+#   sandbox_write   -> writable cwd + /tmp, .git read-only, credentials masked
+#   host            -> unrestricted host access (OS/GUI/hardware/deps; requires user approval)
+#   read_only_local -> read-only target repo, credentials masked
+#   read_only_web   -> empty temp cwd, target repo & credentials masked (requires supports_web: true)
 #
-# Execution contract fields:
-#   command_template -> non-interactive CLI invocation or wrapper script path
-#                       (placeholders: {cwd}, {prompt_file}, {report_file})
-#   timeout_sec      -> hard timeout in seconds before aborting the worker
-#   permission_mode  -> sandbox_auto (default: auto-approve inside OS sandbox/container,
-#                       write limited to worktree + report dir, .git read-only, network off)
-#                       | allowlist (OS/GUI/hardware/deps tasks, usually max_parallel: 1)
-#                       | supervised (human approval required)
-#                       | read_only_local (research: read-only repo, network off)
-#                       | read_only_web (research: empty temp cwd, network on, no secrets/exec)
+# Worker fields:
+#   command_template   -> non-interactive CLI command (placeholders: {prompt_file}, {cwd}, {report_file})
+#   sandbox            -> bwrap (wrapped by bin/dispatch) | native (runner built-in --sandbox) | none
+#   output_filter      -> raw (default) | pi_json (formats `pi --mode json` NDJSON stream)
+#   concurrency_group  -> optional shared mutex name (e.g. local_gpu) serialized via flock
+#   timeout_sec        -> hard timeout in seconds
+#   max_parallel       -> max concurrent runs for this worker
+#   supports_web       -> true if worker can access web docs/search
+#   supports_goal_loop -> true if runner supports autonomous goal loops
 
 workers:
   - id: local-small
-    name: "Local Model"
+    name: "Local Small Model"
     tier: free_local
     cost: "free (local)"
     runner: "local-server (e.g. 127.0.0.1:8090)"
-    command_template: "<runner-cli> --non-interactive --prompt-file {prompt_file}"
+    command_template: '<runner-cli> --non-interactive --prompt-file "{prompt_file}"'
+    sandbox: bwrap
+    output_filter: raw
+    concurrency_group: local_gpu
     timeout_sec: 300
-    permission_mode: sandbox_auto
     max_parallel: 1
-    supports_web: false
-    supports_goal_loop: false # optional: true if the runner supports autonomous /goal-style loops
-    best_for:
-      - small single-file refactors
-      - pure helpers and deterministic unit tests
-      - docstrings and well-specified targeted fixes
-    limits: "Lower context and reasoning on complex bugs or system APIs."
-
-  - id: local-strong
-    name: "Local Model (Larger / Reasoning)"
-    tier: free_local
-    cost: "free (local)"
-    runner: "local-server (e.g. 127.0.0.1:8090)"
-    command_template: "<runner-cli> --non-interactive --prompt-file {prompt_file}"
-    timeout_sec: 600
-    permission_mode: sandbox_auto
-    max_parallel: 1 # shares the local GPU slot with local-small
     supports_web: false
     supports_goal_loop: false
     best_for:
-      - coding, debugging, and refactoring harder than local-small
-      - longer local context tasks and stronger tool calling
-    limits: "Slower token rate than cloud models; never run concurrently with another local model on limited VRAM."
+      - single-file refactors, pure helpers, unit tests, docstrings
+    limits: "Smaller context and reasoning; shares local_gpu slot."
+
+  - id: local-strong
+    name: "Local Larger Model"
+    tier: free_local
+    cost: "free (local)"
+    runner: "local-server (e.g. 127.0.0.1:8090)"
+    command_template: '<runner-cli> --non-interactive --prompt-file "{prompt_file}"'
+    sandbox: bwrap
+    output_filter: raw
+    concurrency_group: local_gpu
+    timeout_sec: 600
+    max_parallel: 1
+    supports_web: false
+    supports_goal_loop: false
+    best_for:
+      - multi-step local coding/debugging harder than local-small
+    limits: "Slower token rate; shares local_gpu slot."
 
   - id: cloud-cheap
     name: "Cheap Cloud Model"
     tier: cheap
     cost: "low"
     runner: "CLI / budget provider"
-    command_template: "<runner-cli> --non-interactive --prompt-file {prompt_file}"
+    command_template: '<runner-cli> --non-interactive --prompt-file "{prompt_file}"'
+    sandbox: bwrap
     timeout_sec: 300
-    permission_mode: sandbox_auto
     max_parallel: 2
     supports_web: true
     supports_goal_loop: false
     best_for:
-      - CLI/process wrappers
-      - simple logic across 1-2 files
-      - checklists and guided smoke tests
-    limits: "Avoid for complex multi-threaded orchestration or deep architectural review."
+      - CLI wrappers, simple logic across 1-2 files, smoke checks, docs
+    limits: "Not suited for complex architecture or subtle concurrency bugs."
 
   - id: cloud-medium
     name: "Medium Cloud Model"
     tier: medium
     cost: "medium"
     runner: "CLI / IDE agent"
-    command_template: "<runner-cli> --non-interactive --prompt-file {prompt_file}"
+    command_template: '<runner-cli> --non-interactive --sandbox --prompt-file "{prompt_file}"'
+    sandbox: native
     timeout_sec: 600
-    permission_mode: sandbox_auto
     max_parallel: 3
     supports_web: true
     supports_goal_loop: true
     best_for:
-      - OS and system integrations
-      - isolated technical tasks with real constraints
-    limits: "Escalate to strong for architectural design or cross-cutting bugs."
+      - OS/system integrations, external APIs, web doc/benchmark comparisons
+    limits: "Escalate to strong for cross-cutting architecture."
 
   - id: cloud-strong
     name: "Strong Cloud Model"
     tier: strong
     cost: "high"
     runner: "CLI / IDE agent"
-    command_template: "<runner-cli> --non-interactive --prompt-file {prompt_file}"
+    command_template: '<runner-cli> --non-interactive --sandbox --prompt-file "{prompt_file}"'
+    sandbox: native
     timeout_sec: 900
-    permission_mode: sandbox_auto
     max_parallel: 2
     supports_web: true
     supports_goal_loop: true
     best_for:
-      - architecture and new feature design
-      - concurrent orchestration and final merge/review
-      - subtle bugs
-    limits: "Reserve for high-value or high-risk tasks to save credits."
+      - architecture, subtle bugs, devil's advocate review, final synthesis
+    limits: "Reserve for high-value or high-risk tasks."
 
   - id: specialist-rare
     name: "High-Precision Specialist"
     tier: last_resort
     cost: "rare / low quota"
     runner: "CLI / IDE agent"
-    command_template: "<runner-cli> --non-interactive --prompt-file {prompt_file}"
+    command_template: '<runner-cli> --non-interactive --sandbox --prompt-file "{prompt_file}"'
+    sandbox: native
     timeout_sec: 600
-    permission_mode: allowlist
     max_parallel: 1
     supports_web: true
-    supports_goal_loop: false # avoid burning rare quota on autonomous loops
+    supports_goal_loop: false
     best_for:
-      - small, high-precision tasks
-      - targeted review or well-scoped hard bug
-    limits: "Use as little as possible; never for long, repetitive, or broad exploration tasks."
+      - targeted review or well-scoped hard blocker
+    limits: "Manual opt-in only; never use for broad exploration or long jobs."
