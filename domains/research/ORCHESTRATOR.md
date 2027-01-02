@@ -12,7 +12,7 @@ Research workers flip the software permission model (no code writes, optional we
 2. **Dispatch:**
    - **Default (simple lookup / small spike):** launch **1** focused read-only worker from `workers.local.yaml` (`read_only_local`, or a worker with `supports_web: true` in `read_only_web`).
    - **Major architectural decision only:** fan out up to **3** parallel orthogonal workers (e.g. one in `read_only_local` for codebase constraints, one in `read_only_web` for primary docs/benchmarks, and a dedicated **devil's advocate** in `read_only_web` looking strictly for failure modes, open issues, and reasons each option breaks).
-   - Run `mkdir -p /tmp/agent-regia/<project>/prompts /tmp/agent-regia/<project>/research/sandbox` before invoking `command_template`.
+   - Run `mkdir -p /tmp/agent-regia/<project>/prompts /tmp/agent-regia/<project>/logs /tmp/agent-regia/<project>/research/sandbox` before invoking `command_template`.
    - Pass each worker its exact question, constraints, `{cwd}` (`<target-repo>` for `read_only_local`; empty `sandbox/` dir for `read_only_web`), and output path `/tmp/agent-regia/<project>/research/<slug>.md`.
 3. **Filter & Synthesize:**
    - Discard any factual claim missing a verifiable source or date/version.

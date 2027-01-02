@@ -42,12 +42,12 @@ Remember: a `git worktree` isolates files and build/test artifacts, **not** the 
    - Verify tasks touch **completely disjoint files** and respect `max_parallel`.
    - Record the current `<base-branch>` (never hardcode `main`; merge back into whichever branch work started from, e.g. `main`, `develop`, or a release branch).
    - Create one isolated worktree and temp branch per task: `git worktree add -b agent/issue-<N> <worktree-path> <base-branch>` (if not already created in the Contract-first lane).
-   - Run `mkdir -p /tmp/agent-regia/<project>/prompts /tmp/agent-regia/<project>/reports` before invoking `command_template`.
+   - Run `mkdir -p /tmp/agent-regia/<project>/prompts /tmp/agent-regia/<project>/reports /tmp/agent-regia/<project>/logs` before invoking `command_template`.
    - Launch the worker with `cwd = <worktree-path>` and pass a concise context slice (relevant files, interfaces, `Read-only files`, `verify:` commands).
 2. Workers must never run state-changing Git commands.
 3. On completion:
    - Read the canonical YAML report (`/tmp/agent-regia/<project>/reports/issue-<N>.yaml` when requested).
-   - Inspect `git status --short --untracked-files=all` and `git diff`, reading any new untracked files directly (confirming strict scope and that `git diff -- <read-only-files>` is empty), and verify required checks pass.
+   - Review `git status --short --untracked-files=all` and `git diff` (plus any new untracked files) in two stages: (1) spec compliance (contract, scope, `git diff -- <read-only-files>` empty, checks pass), then (2) code quality (readability, edge cases, real test assertions). Label findings `blocking` vs `nit/optional`; for complex or high-risk diffs, optionally dispatch a separate read-only devil's advocate reviewer (fresh context) to hunt for flaws and blind spots.
    - Stage and commit the verified changes inside the worktree on `agent/issue-<N>` (`Fixes #N`, or `Refs #N` if manual verification is still pending) **before** merging.
    - Merge `agent/issue-<N>` back into `<base-branch>` (open a PR instead only when desired for high-risk changes, human review gates, or team repos). If an unexpected merge conflict occurs, stop and ask the user instead of force-resolving.
    - Re-run the `verify:` checks on `<base-branch>` after the merge before closing the Issue.
